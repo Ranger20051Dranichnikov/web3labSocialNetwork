@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Social Lab</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="/vue.js"></script>
+    <style>
+        .post-card { margin-bottom: 15px; border-radius: 10px; }
+        .sidebar { background: #fff; padding: 15px; border-radius: 10px; }
+        .custom-toast {
+            position: fixed; top: 20px; left: 50%; transform: translateX(-50%);
+            z-index: 1050; min-width: 300px; box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+        }
+    </style>
+</head>
+<body class="bg-light">
+    <div id="app" class="container mt-4">
+        
+        <div v-if="notification" class="alert text-center custom-toast" :class="`alert-${notification.type}`">
+            {{ notification.text }}
+        </div>
+
+        <!-- ШАПКА (С ПОКАЗАТЕЛЕМ ОНЛАЙН) -->
+        <div class="d-flex justify-content-between align-items-center mb-4">
+            <h2 @click="view = 'feed'; setFeed('all')" style="cursor:pointer" class="text-primary fw-bold">SocialNetwork</h2>
+            <div v-if="token" class="d-flex align-items-center">
+                <!-- Значок в сети -->
+                <span class="badge bg-success me-3 py-2 px-3">🟢 В сети: {{ onlineUsers.length }}</span>
+                
+                <button class="btn btn-outline-primary me-2" @click="view = 'profile'">Мой профиль</button>
+                <button class="btn btn-outline-secondary me-2" @click="view = 'search'">Поиск людей</button>
+                <button class="btn btn-danger" @click="logout">Выход</button>
+            </div>
+        </div>
+
+        <!-- АВТОРИЗАЦИЯ -->
+        <div v-if="!token" class="row justify-content-center">
+            <div class="col-md-4 card p-4 shadow-sm">
+                <h4 class="mb-3 text-center">{{ isReg ? 'Регистрация' : 'Вход' }}</h4>
+                <form autocomplete="off" @submit.prevent="isReg ? register() : login()">
+                    <div class="mb-2">
+                        <input v-model="auth.username" autocomplete="off" class="form-control" 
+                               :class="{'is-invalid': auth.username.length > 0 && !isUsernameValid, 'is-valid': auth.username.length > 0 && isUsernameValid}"
+                               placeholder="Логин (от 3 символов)">
+                    </div>
+                    <div v-if="isReg" class="mb-2">
+                        <input v-model="auth.email" autocomplete="off" class="form-control"
+                               :class="{'is-invalid': auth.email.length > 0 && !isEmailValid, 'is-valid': auth.email.length > 0 && isEmailValid}"
+                               placeholder="Email (user@mail.ru)">
+                    </div>
+                    <div class="mb-3">
+                        <input v-model="auth.password" type="password" maxlength="50" autocomplete="new-password" class="form-control"
+                               :class="{'is-invalid': auth.password.length > 0 && !isPasswordValid, 'is-valid': auth.password.length > 0 && isPasswordValid}"
+                               placeholder="Пароль (от 5 символов)">
+                    </div>
+                    <button type="submit" class="btn btn-primary w-100" 
+                            :disabled="isReg ? !(isUsernameValid && isPasswordValid && isEmailValid) : !(isUsernameValid && auth.password.length > 0)">
+                        {{ isReg ? 'Создать аккаунт' : 'Войти' }}
+                    </button>
+                </form>
+                <a href="#" @click.prevent="toggleMode" class="d-block mt-3 text-center text-decoration-none">
+                    {{ isReg ? 'Уже есть аккаунт? Войти' : 'Нет аккаунта? Зарегистрироваться' }}
+                </a>
+            </div>
+        </div>
+
+        <!-- КОНТЕНТ -->
+        <div v-else class="row">
+            <div class="col-md-3">
+                <div class="sidebar shadow-sm">
+                    <h5>Лента</h5>
+                    <div class="list-group">
+                        <button @click="setFeed('all')" class="list-group-item list-group-item-action" :class="{active: currentFeed === 'all'}">Все посты</button>
+                        <button @click="setFeed('following')" class="list-group-item list-group-item-action" :class="{active: currentFeed === 'following'}">Подписки</button>
+                        <button @click="setFeed('my')" class="list-group-item list-group-item-action" :class="{active: currentFeed === 'my'}">Мои посты</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-md-9">
+                <!-- ПОИСК И ОНЛАЙН -->
+                <div v-if="view === 'search'">
+                    <div class="row">
+                        <div class="col-md-8">
+                            <h4>Поиск пользователей</h4>
+                            <div class="input-group mb-3">
+                                <input v-model="searchQuery" class="form-control" placeholder="Введи логин...">
+                                <button @click="searchUsers" class="btn btn-primary">Найти</button>
+                            </div>
+                            <div v-for="u in foundUsers" :key="u.id" class="card p-3 mb-2 d-flex flex-row justify-content-between align-items-center shadow-sm border-secondary">
+                                <span><strong>{{ u.username }}</strong> <span class="text-muted">({{ u.bio || 'Нет описания' }})</span></span>
+                                <button v-if="u.id !== currentUser.id" @click="follow(u.id)" class="btn btn-sm btn-outline-success">Подписка / Отписка</button>
+                            </div>
+                            <p v-if="foundUsers.length === 0 && searchQuery" class="text-muted">Ничего не найдено.</p>
+                        </div>
+                        
+                        <!-- Блок пользователей онлайн -->
+                        <div class="col-md-4">
+                            <div class="card p-3 shadow-sm border-success">
+                                <h5 class="text-success text-center mb-3">Сейчас онлайн</h5>
+                                <ul class="list-unstyled mb-0">
+                                    <li v-for="user in onlineUsers" :key="user.id" class="mb-2">
+                                        🟢 <a href="#" @click.prevent="goToUser(user.username)" class="text-decoration-none text-dark fw-bold hover-primary">
+                                            {{ user.username }}
+                                        </a>
+                                    </li>
+                                </ul>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ПРОФИЛЬ -->
+                <div v-if="view === 'profile'" class="card p-4 shadow-sm">
+                    <h4>Настройки профиля</h4>
+                    <label>Email:</label>
+                    <input v-model="currentUser.email" class="form-control mb-2" :class="{'is-invalid': !isProfileEmailValid, 'is-valid': isProfileEmailValid}">
+                    <label class="mt-2">О себе (bio):</label>
+                    <textarea v-model="currentUser.bio" class="form-control mb-3" rows="3"></textarea>
+                    <button @click="updateProfile" class="btn btn-primary" :disabled="!isProfileEmailValid">Сохранить изменения</button>
+                </div>
+
+                <!-- ЛЕНТА -->
+                <div v-if="view === 'feed'">
+                    <div class="card p-3 mb-4 shadow-sm border-primary">
+                        <h5>Что у вас нового?</h5>
+                        <input v-model="newPost.title" class="form-control mb-2" placeholder="Заголовок">
+                        <textarea v-model="newPost.content" class="form-control mb-2" placeholder="Текст поста..." rows="2"></textarea>
+                        <button @click="createPost" class="btn btn-success btn-sm" :disabled="!newPost.title || !newPost.content">Опубликовать</button>
+                    </div>
+
+                    <div v-for="post in posts" :key="post.id" class="card post-card shadow-sm">
+                        <div class="card-body">
+                            <!-- Редактирование -->
+                            <div v-if="editingPostId === post.id">
+                                <input v-model="editPostData.title" class="form-control mb-2">
+                                <textarea v-model="editPostData.content" class="form-control mb-2"></textarea>
+                                <button @click="saveEdit(post.id)" class="btn btn-success btn-sm me-2">Сохранить</button>
+                                <button @click="editingPostId = null" class="btn btn-secondary btn-sm">Отмена</button>
+                            </div>
+                            <!-- Просмотр -->
+                            <div v-else>
+                                <div class="d-flex justify-content-between">
+                                    <!-- КЛИКАБЕЛЬНЫЙ ЛОГИН АВТОРА -->
+                                    <h6 class="card-subtitle mb-2 text-primary">
+                                        @<a href="#" @click.prevent="goToUser(post.author_username)" class="text-decoration-none fw-bold">{{ post.author_username }}</a>
+                                    </h6>
+                                    <button v-if="post.author_id === currentUser.id" @click="startEdit(post)" class="btn btn-sm btn-outline-secondary py-0">Редактировать</button>
+                                </div>
+                                <h5 class="card-title mt-2">{{ post.title }}</h5>
+                                <p class="card-text">{{ post.content }}</p>
+                                
+                                <div class="d-flex justify-content-between border-top pt-2 mt-3 align-items-center">
+                                    <button @click="react(post.id)" class="btn btn-sm" :class="post.is_liked ? 'btn-danger' : 'btn-outline-danger'">
+                                        {{ post.is_liked ? '❤️' : '🤍' }} Лайк ({{ post.likes_count }})
+                                    </button>
+                                    <small class="text-muted">{{ new Date(post.created_at).toLocaleString() }}</small>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <p v-if="posts.length === 0" class="text-muted text-center mt-4">Здесь пока нет постов.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const { createApp } = Vue
+        createApp({
+            data() {
+                return {
+                    token: localStorage.getItem('token') || '',
+                    view: 'feed',
+                    currentFeed: 'all',
+                    isReg: false,
+                    auth: { username: '', email: '', password: '' },
+                    currentUser: { id: null, email: '', bio: '' },
+                    posts: [],
+                    newPost: { title: '', content: '' },
+                    searchQuery: '',
+                    foundUsers: [],
+                    onlineUsers: [], // Храним список онлайн
+                    notification: null,
+                    editingPostId: null,
+                    editPostData: { title: '', content: '' },
+                    pollingTimer: null // Таймер для обновления онлайна
+                }
+            },
+            computed: {
+                isUsernameValid() { return this.auth.username.length >= 3; },
+                isPasswordValid() { return this.auth.password.length >= 5; },
+                isEmailValid() { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.auth.email); },
+                isProfileEmailValid() { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.currentUser.email || ''); }
+            },
+            mounted() { 
+                if(this.token) this.init(); 
+                // Запускаем фоновый опрос сервера каждые 10 секунд
+                this.pollingTimer = setInterval(() => {
+                    if (this.token) this.fetchOnline();
+                }, 10000);
+            },
+            beforeUnmount() {
+                clearInterval(this.pollingTimer); // Очищаем таймер при выходе
+            },
+            methods: {
+                showToast(text, type = 'success') {
+                    this.notification = { text, type };
+                    setTimeout(() => { this.notification = null; }, 3000);
+                },
+                toggleMode() {
+                    this.isReg = !this.isReg;
+                    this.auth = { username: '', email: '', password: '' };
+                },
+                async api(url, method='GET', body=null) {
+                    const options = { method, headers: {} };
+                    if (this.token) options.headers['Authorization'] = `Bearer ${this.token}`;
+                    if (body) {
+                        options.headers['Content-Type'] = 'application/json';
+                        options.body = JSON.stringify(body);
+                    }
+                    const res = await fetch(url, options);
+                    if (!res.ok) {
+                        if (res.status === 401 && this.token) this.logout();
+                        let errorText = 'Ошибка сервера';
+                        try {
+                            const err = await res.json();
+                            errorText = Array.isArray(err.detail) ? 'Неверный формат данных' : err.detail || errorText;
+                        } catch(e) {}
+                        throw new Error(errorText);
+                    }
+                    return res.json();
+                },
+                async login() {
+                    try {
+                        const fd = new URLSearchParams();
+                        fd.append('username', this.auth.username);
+                        fd.append('password', this.auth.password);
+                        const res = await fetch('/login', { method: 'POST', body: fd });
+                        if (!res.ok) throw new Error('Неверный логин или пароль');
+                        const data = await res.json();
+                        this.token = data.access_token;
+                        localStorage.setItem('token', this.token);
+                        this.auth = { username: '', email: '', password: '' };
+                        this.showToast('Вы вошли!');
+                        this.init();
+                    } catch (e) { this.showToast(e.message, 'danger'); }
+                },
+                async register() {
+                    try {
+                        await this.api('/register', 'POST', this.auth);
+                        this.showToast('Регистрация успешна! Войдите.');
+                        this.isReg = false;
+                        this.auth = { username: '', email: '', password: '' };
+                    } catch (e) { this.showToast(e.message, 'danger'); }
+                },
+                logout() { 
+                    this.token = ''; localStorage.removeItem('token'); 
+                    this.posts = []; this.onlineUsers = []; this.foundUsers = [];
+                },
+                async init() {
+                    try {
+                        this.currentUser = await this.api('/users/me');
+                        this.fetchOnline(); // Подтягиваем онлайн при старте
+                        this.setFeed('all');
+                    } catch (e) { this.logout(); }
+                },
+                async fetchOnline() {
+                    try {
+                        // Тихий запрос без ошибок (чтобы не спамить в UI)
+                        this.onlineUsers = await this.api('/users/online');
+                    } catch(e) {}
+                },
+                // ПЕРЕХОД К ПОЛЬЗОВАТЕЛЮ ПРИ КЛИКЕ ПО ЛОГИНУ
+                goToUser(username) {
+                    this.view = 'search';
+                    this.searchQuery = username;
+                    this.searchUsers();
+                },
+                async setFeed(type) {
+                    this.view = 'feed';
+                    this.currentFeed = type;
+                    let url = '/feed/all'; 
+                    if(type === 'my') url = '/feed/my'; 
+                    if(type === 'following') url = '/feed/following';
+                    this.posts = await this.api(url);
+                },
+                async createPost() {
+                    try {
+                        await this.api('/posts', 'POST', this.newPost);
+                        this.newPost = { title: '', content: '' }; 
+                        this.showToast('Пост опубликован!');
+                        this.setFeed('my');
+                    } catch(e) { this.showToast(e.message, 'danger'); }
+                },
+                startEdit(post) {
+                    this.editingPostId = post.id;
+                    this.editPostData = { title: post.title, content: post.content };
+                },
+                async saveEdit(postId) {
+                    try {
+                        await this.api(`/posts/${postId}`, 'PUT', this.editPostData);
+                        this.editingPostId = null;
+                        this.showToast('Пост изменен');
+                        this.setFeed(this.currentFeed); 
+                    } catch(e) { this.showToast(e.message, 'danger'); }
+                },
+                async searchUsers() {
+                    try {
+                        this.foundUsers = await this.api(`/users/search?username=${this.searchQuery}`);
+                    } catch(e) { this.showToast(e.message, 'danger'); }
+                },
+                async follow(userId) {
+                    try {
+                        const res = await this.api(`/users/${userId}/follow`, 'POST');
+                        this.showToast(res.message);
+                    } catch(e) { this.showToast(e.message, 'warning'); }
+                },
+                async react(postId) {
+                    try {
+                        await this.api(`/posts/${postId}/react`, 'POST');
+                        this.setFeed(this.currentFeed); 
+                    } catch(e) { this.showToast(e.message, 'danger'); }
+                },
+                async updateProfile() {
+                    try {
+                        await this.api('/users/me', 'PUT', { email: this.currentUser.email, bio: this.currentUser.bio });
+                        this.showToast('Профиль обновлен!');
+                    } catch(e) { this.showToast(e.message, 'danger'); }
+                }
+            }
+        }).mount('#app')
+    </script>
+</body>
+</html>
